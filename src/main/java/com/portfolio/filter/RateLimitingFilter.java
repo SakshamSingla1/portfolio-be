@@ -87,6 +87,12 @@ public class RateLimitingFilter extends OncePerRequestFilter {
             bucket = resolveBucket("contact-thread:" + ip, 5, Duration.ofHours(1));
         }
 
+        // AI assistant: each call costs real money (Gemini usage). This per-IP cap only blunts a
+        // runaway frontend loop; the real budget is AiServiceImpl's per-user daily limit.
+        else if ("POST".equals(method) && path.contains("/api/v1/ai/")) {
+            bucket = resolveBucket("ai:" + ip, 30, Duration.ofMinutes(1));
+        }
+
         if (bucket != null && !bucket.tryConsume(1)) {
             response.setStatus(HttpStatus.TOO_MANY_REQUESTS.value());
             response.setContentType("application/json");
