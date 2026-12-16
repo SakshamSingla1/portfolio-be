@@ -87,6 +87,10 @@ public class RateLimitingFilter extends OncePerRequestFilter {
             bucket = resolveBucket("contact-thread:" + ip, 5, Duration.ofHours(1));
         }
 
+        // ATS scoring parses a PDF per call (CPU + a file download); generous for real use.
+        else if ("POST".equals(method) && path.contains("/ats-score")) {
+            bucket = resolveBucket("ats:" + ip, 20, Duration.ofMinutes(1));
+        }
         // AI assistant: each call costs real money (Gemini usage). This per-IP cap only blunts a
         // runaway frontend loop; the real budget is AiServiceImpl's per-user daily limit.
         else if ("POST".equals(method) && path.contains("/api/v1/ai/")) {

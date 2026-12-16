@@ -1,17 +1,22 @@
 package com.portfolio.controllers;
 
+import com.portfolio.ats.AtsReport;
+import com.portfolio.dtos.Ats.AtsScoreRequest;
 import com.portfolio.dtos.Resume.ResumeUploadResponseDTO;
 import com.portfolio.enums.StatusEnum;
 import com.portfolio.exceptions.GenericException;
 import com.portfolio.payload.ApiResponse;
 import com.portfolio.payload.ResponseModel;
+import com.portfolio.services.ResumeAtsService;
 import com.portfolio.services.ResumeService;
 import com.portfolio.utils.Helper;
 import io.swagger.v3.oas.annotations.Operation;
+import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.data.domain.Pageable;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
@@ -26,6 +31,7 @@ public class ResumeController {
 
     private final ResumeService resumeService;
     private final Helper helper;
+    private final ResumeAtsService resumeAtsService;
 
     @Operation(summary = "Upload resume", description = "Uploads a PDF resume file for the authenticated user's profile and stores it in cloud storage.")
     @PostMapping("/upload")
@@ -70,4 +76,29 @@ public class ResumeController {
         return ApiResponse.successResponse(null, "Resume deleted successfully");
     }
 
+
+    @Operation(summary = "ATS score of a saved resume",
+            description = "Scores one of the caller's resumes for ATS readiness (0-100) with a per-check breakdown. "
+                    + "Pass an optional job description to also get a keyword match against that role.")
+    @PostMapping("/{resumeId}/ats-score")
+    public ResponseEntity<ResponseModel<AtsReport>> atsScore(
+            @RequestHeader(value = "Authorization", required = false) String auth,
+            @PathVariable Long resumeId,
+            @Valid @RequestBody(required = false) AtsScoreRequest body) throws GenericException {
+        Long profileId = helper.getProfileIdFromHeader(auth);
+        AtsReport report = resumeAtsService.scoreSavedResume(profileId, resumeId, body == null ? null : body.jobDescription());
+        return ApiResponse.successResponse(report, "Resume scored");
+    }
+
+    @Operation(summary = "ATS score of a PDF (not saved)",
+            description = "Scores an uploaded PDF without storing it, optionally against a job description.")
+    @PostMapping(value = "/ats-score", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ResponseEntity<ResponseModel<AtsReport>> atsScoreUpload(
+            @RequestParam MultipartFile file,
+            @RequestParam(required = false) String jobDescription) throws GenericException {
+        if (jobDescription != null && jobDescription.length() > 20_000) {
+            jobDescription = jobDescription.substring(0, 20_000);
+        }
+        return ApiResponse.successResponse(resumeAtsService.scoreUpload(file, jobDescription), "Resume scored");
+    }
 }
