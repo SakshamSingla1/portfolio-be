@@ -15,7 +15,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
-import java.time.LocalDateTime;
+import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
@@ -26,7 +26,7 @@ import java.util.Map;
 @RequiredArgsConstructor
 public class DeploymentNotificationServiceImpl implements DeploymentNotificationService {
 
-    private static final DateTimeFormatter DEPLOYED_AT_FORMAT = DateTimeFormatter.ofPattern("MMM d, yyyy 'at' h:mm a");
+    private static final DateTimeFormatter DEPLOYED_AT_FORMAT = DateTimeFormatter.ofPattern("MMM d, yyyy 'at' h:mm a z");
 
     private final ProfileDao profileDao;
     private final RoleDao roleDao;
@@ -42,7 +42,15 @@ public class DeploymentNotificationServiceImpl implements DeploymentNotification
 
         String environment = notBlank(request == null ? null : request.getEnvironment()) ? request.getEnvironment() : "production";
         String version = notBlank(request == null ? null : request.getVersion()) ? request.getVersion() : "unspecified";
-        String deployedAt = LocalDateTime.now().format(DEPLOYED_AT_FORMAT);
+        String deployedAt = ZonedDateTime.now().format(DEPLOYED_AT_FORMAT);
+        // healthy == null means nobody ran a check (manual POST /notify-deployment) - treat as
+        // the normal "deployed" email; only an explicit false switches to the failure template.
+        boolean healthCheckFailed = request != null && Boolean.FALSE.equals(request.getHealthy());
+        String template = healthCheckFailed ? "BACKEND-DEPLOY-UNHEALTHY" : "BACKEND-DEPLOYED";
+        String healthSummary = notBlank(request == null ? null : request.getHealthSummary())
+                ? request.getHealthSummary()
+                : "Not checked (manual trigger)";
+        String serviceUrl = notBlank(request == null ? null : request.getServiceUrl()) ? request.getServiceUrl() : "—";
 
         // One send per admin, each independently caught so one failure (or one missing
         // mailbox) never blocks the others — same pattern used by WeeklyDigestScheduler
@@ -51,12 +59,14 @@ public class DeploymentNotificationServiceImpl implements DeploymentNotification
         for (Profile admin : superAdmins) {
             try {
                 ntService.sendNotification(
-                        "BACKEND-DEPLOYED",
+                        template,
                         Map.of(
-                                "adminName", admin.getFullName(),
+                                "adminName", admin.getFullName() == null ? "there" : admin.getFullName(),
                                 "environment", environment,
                                 "version", version,
-                                "deployedAt", deployedAt
+                                "deployedAt", deployedAt,
+                                "healthSummary", healthSummary,
+                                "serviceUrl", serviceUrl
                         ),
                         admin.getEmail()
                 );
@@ -66,8 +76,8 @@ public class DeploymentNotificationServiceImpl implements DeploymentNotification
             }
         }
 
-        log.info("Backend deployment notification queued for {} of {} SUPER_ADMIN profiles (env={}, version={})",
-                notifiedEmails.size(), superAdmins.size(), environment, version);
+        log.info("Backend deployment notification ({}) queued for {} of {} SUPER_ADMIN profiles (env={}, version={})",
+                template, notifiedEmails.size(), superAdmins.size(), environment, version);
 
         return DeploymentNotificationResponseDTO.builder()
                 .notifiedCount(notifiedEmails.size())

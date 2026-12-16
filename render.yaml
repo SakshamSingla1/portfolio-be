@@ -1,0 +1,71 @@
+# Render Blueprint for portfolio-be (Spring Boot, built from ./Dockerfile).
+#
+# Optional: if this service already exists in the Render Dashboard you can keep managing it
+# there; just make sure its Health Check Path is /api/v1/health. Using this file
+# (Dashboard -> New -> Blueprint) creates the service from code instead.
+#
+# Every push to the linked branch redeploys. Once the new instance starts, the app checks
+# its own /api/v1/health endpoint and the database, then emails every ACTIVE SUPER_ADMIN
+# "Backend deployed & API healthy" (or a red "health check failed" email). See
+# DeploymentReadyNotifier. Builds that fail before the app starts can't send that email:
+# turn on Render's own failure notifications for those (Workspace -> Integrations ->
+# Notifications).
+services:
+  - type: web
+    name: portfolio-be
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    region: singapore
+    healthCheckPath: /api/v1/health
+    autoDeployTrigger: commit
+    envVars:
+      - key: SPRING_PROFILES_ACTIVE
+        value: prod
+      # Secrets: Render asks for these once when the Blueprint is created.
+      - key: DATABASE_URL
+        sync: false
+      - key: DATABASE_USER
+        sync: false
+      - key: DATABASE_PASSWORD
+        sync: false
+      - key: JWT_SECRET
+        sync: false
+      - key: JWT_ACCESS_TOKEN_EXPIRATION
+        sync: false
+      - key: RESEND_API_KEY
+        sync: false
+      - key: RESEND_FROM_EMAIL
+        sync: false
+      - key: MAIL_USERNAME
+        sync: false
+      - key: MAIL_PASSWORD
+        sync: false
+      - key: CLOUDINARY_CLOUD_NAME
+        sync: false
+      - key: CLOUDINARY_API_KEY
+        sync: false
+      - key: CLOUDINARY_API_SECRET
+        sync: false
+      - key: GITHUB_CLIENT_ID
+        sync: false
+      - key: GITHUB_CLIENT_SECRET
+        sync: false
+      - key: GITHUB_ENCRYPTION_KEY
+        sync: false
+      - key: GITHUB_STATE_SECRET
+        sync: false
+      - key: APP_FRONTEND_URL
+        sync: false
+      - key: APP_URL
+        sync: false
+      - key: ADMIN_UI_URL
+        sync: false
+      - key: PORTFOLIO_PUBLIC_URL
+        sync: false
+      # AI assistant (Google Gemini). Without a key the admin hides its AI features.
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-3.8-flash
+      - key: AI_DAILY_LIMIT
+        value: "60"

@@ -1,11 +1,16 @@
 package com.portfolio.config;
 
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.web.client.RestTemplateBuilder;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Primary;
 import org.springframework.web.client.RestTemplate;
 
+import java.lang.annotation.ElementType;
+import java.lang.annotation.Retention;
+import java.lang.annotation.RetentionPolicy;
+import java.lang.annotation.Target;
 import java.time.Duration;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -20,6 +25,26 @@ public class AppConfig {
                 .connectTimeout(Duration.ofSeconds(5))
                 .readTimeout(Duration.ofSeconds(8))
                 .build();
+    }
+
+    /**
+     * Gemini completions routinely take longer than the 8s read timeout tuned above for fast
+     * external APIs, so the AI client gets its own longer-timeout template. The bean above stays
+     * @Primary, so every existing unqualified RestTemplate injection is unaffected.
+     */
+    @Bean
+    @AiRestTemplate
+    public RestTemplate aiRestTemplate(RestTemplateBuilder builder) {
+        return builder
+                .connectTimeout(Duration.ofSeconds(5))
+                .readTimeout(Duration.ofSeconds(45))
+                .build();
+    }
+
+    @Qualifier
+    @Retention(RetentionPolicy.RUNTIME)
+    @Target({ElementType.FIELD, ElementType.PARAMETER, ElementType.METHOD})
+    public @interface AiRestTemplate {
     }
 
     /**

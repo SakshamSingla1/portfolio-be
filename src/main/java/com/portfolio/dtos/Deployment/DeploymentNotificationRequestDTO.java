@@ -18,4 +18,10 @@ import lombok.NoArgsConstructor;
 public class DeploymentNotificationRequestDTO {
     private String environment;
     private String version;
+    /** Result of the post-deploy health check; null means "not checked" (e.g. manual trigger). */
+    private Boolean healthy;
+    /** Human-readable health detail shown in the email. */
+    private String healthSummary;
+    /** Public URL of the deployed service (Render's RENDER_EXTERNAL_URL). */
+    private String serviceUrl;
 }

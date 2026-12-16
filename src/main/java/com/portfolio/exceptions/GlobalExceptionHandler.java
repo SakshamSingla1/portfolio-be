@@ -107,7 +107,9 @@ public class GlobalExceptionHandler {
     );
 
     private static final Set<ExceptionCodeEnum> SERVICE_UNAVAILABLE_CODES = Set.of(
-            ExceptionCodeEnum.SERVICE_BUSY
+            ExceptionCodeEnum.SERVICE_BUSY,
+            ExceptionCodeEnum.AI_SERVICE_NOT_CONFIGURED,
+            ExceptionCodeEnum.AI_SERVICE_ERROR
     );
 
     @ExceptionHandler(GenericException.class)
@@ -219,6 +221,7 @@ public class GlobalExceptionHandler {
     private HttpStatus resolveStatus(ExceptionCodeEnum code) {
         if (code == null) return HttpStatus.INTERNAL_SERVER_ERROR;
         if (SERVICE_UNAVAILABLE_CODES.contains(code)) return HttpStatus.SERVICE_UNAVAILABLE;
+        if (code == ExceptionCodeEnum.AI_DAILY_LIMIT_REACHED) return HttpStatus.TOO_MANY_REQUESTS;
         if (UNAUTHORIZED_CODES.contains(code)) return HttpStatus.UNAUTHORIZED;
         if (code == ExceptionCodeEnum.FORBIDDEN) return HttpStatus.FORBIDDEN;
         if (NOT_FOUND_CODES.contains(code)) return HttpStatus.NOT_FOUND;
