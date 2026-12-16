@@ -12,9 +12,11 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
-import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.HttpStatusCodeException;
+import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestTemplate;
+
+import java.net.SocketTimeoutException;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -37,7 +39,10 @@ import java.util.Map;
 @Component
 public class GeminiClient {
 
-    private static final String BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models/";
+    /** Google AI Studio keys (usually "AIza..."). */
+    private static final String AI_STUDIO_BASE = "https://generativelanguage.googleapis.com/v1beta/models/";
+    /** Vertex AI express-mode keys (Google Cloud, "AQ..."): global endpoint, no project or location. */
+    private static final String VERTEX_EXPRESS_BASE = "https://aiplatform.googleapis.com/v1/publishers/google/models/";
 
     private final RestTemplate restTemplate;
     private final ObjectMapper objectMapper;
@@ -47,6 +52,10 @@ public class GeminiClient {
 
     @Value("${gemini.model:gemini-3.8-flash}")
     private String model;
+
+    /** auto (pick from the key's format), ai-studio, or vertex. */
+    @Value("${gemini.provider:auto}")
+    private String provider;
 
     public GeminiClient(@AppConfig.AiRestTemplate RestTemplate restTemplate, ObjectMapper objectMapper) {
         this.restTemplate = restTemplate;
@@ -58,7 +67,35 @@ public class GeminiClient {
     }
 
     public boolean isConfigured() {
-        return apiKey != null && !apiKey.isBlank();
+        return !key().isEmpty();
+    }
+
+    private String key() {
+        return apiKey == null ? "" : apiKey.trim();
+    }
+
+    /** Set once auto mode has found the key only works on Vertex AI express mode. */
+    private volatile boolean vertexResolved;
+
+    private String providerSetting() {
+        return provider == null ? "auto" : provider.trim().toLowerCase();
+    }
+
+    private boolean isAutoProvider() {
+        String p = providerSetting();
+        return !(p.equals("vertex") || p.equals("vertex-express") || p.equals("ai-studio") || p.equals("gemini"));
+    }
+
+    /** auto: Google AI Studio first, Vertex AI express mode only after AI Studio refuses the key. */
+    private boolean usesVertex() {
+        String p = providerSetting();
+        if (p.equals("vertex") || p.equals("vertex-express")) return true;
+        if (p.equals("ai-studio") || p.equals("gemini")) return false;
+        return vertexResolved;
+    }
+
+    public String getProvider() {
+        return usesVertex() ? "vertex-express" : "ai-studio";
     }
 
     public String getModel() {
@@ -91,7 +128,7 @@ public class GeminiClient {
         // 1) documented structured-output shape
         Map<String, Object> structured = new LinkedHashMap<>(base);
         structured.put("responseFormat", Map.of("text", Map.of("mimeType", "application/json", "schema", schema)));
-        // 2) older JSON-mode field
+        // 2) JSON mode, with the schema spelled out in the prompt (also what Vertex AI accepts)
         Map<String, Object> legacy = new LinkedHashMap<>(base);
         legacy.put("responseMimeType", "application/json");
         // 3) no format: the prompt alone asks for JSON
@@ -100,10 +137,12 @@ public class GeminiClient {
 
         String text;
         try {
+            // Vertex AI doesn't know the responseFormat field, so skip straight to JSON mode there.
+            if (usesVertex()) throw new RequestShapeRejected("skip responseFormat on Vertex AI");
             text = call(systemPrompt, turns, structured);
         } catch (RequestShapeRejected first) {
             try {
-                text = call(systemPrompt, turns, legacy);
+                text = call(jsonReminder, turns, legacy);
             } catch (RequestShapeRejected second) {
                 try {
                     text = call(jsonReminder, turns, base);
@@ -113,6 +152,10 @@ public class GeminiClient {
             }
         }
         return parseLenient(text);
+    }
+
+    private static String providerName(boolean vertex) {
+        return vertex ? "Vertex AI (express mode)" : "Google AI Studio";
     }
 
     // ── internals ──────────────────────────────────────────────────────────────────────────
@@ -141,46 +184,99 @@ public class GeminiClient {
         body.put("contents", contents);
         body.put("generationConfig", generationConfig);
 
+        boolean vertex = usesVertex();
+        try {
+            return send(vertex, body);
+        } catch (KeyRejected first) {
+            // In auto mode a key Google AI Studio refuses may be a Vertex AI express-mode key: try there once.
+            if (!vertex && isAutoProvider()) {
+                log.warn("Google AI Studio refused the key ({}); trying Vertex AI express mode", first.getMessage());
+                try {
+                    String out = send(true, body);
+                    vertexResolved = true;
+                    log.info("Gemini key works on Vertex AI express mode; using it from now on");
+                    return out;
+                } catch (KeyRejected second) {
+                    throw new GenericException(ExceptionCodeEnum.AI_SERVICE_NOT_CONFIGURED,
+                            "The Gemini API key was rejected by both Google AI Studio and Vertex AI - check GEMINI_API_KEY ("
+                                    + second.getMessage() + ")");
+                }
+            }
+            throw new GenericException(ExceptionCodeEnum.AI_SERVICE_NOT_CONFIGURED,
+                    "The Gemini API key was rejected by " + providerName(vertex) + " - check GEMINI_API_KEY (" + first.getMessage() + ")");
+        }
+    }
+
+    /** One POST to the chosen provider, with a single retry when Google is briefly unavailable. */
+    private String send(boolean vertex, Map<String, Object> body) throws GenericException {
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
-        headers.set("x-goog-api-key", apiKey);
+        // Header rather than ?key= so the key never ends up in a URL (and so never in an error log).
+        headers.set("x-goog-api-key", key());
+        String url = (vertex ? VERTEX_EXPRESS_BASE : AI_STUDIO_BASE) + model.trim() + ":generateContent";
+        String where = providerName(vertex);
 
-        try {
-            String raw = restTemplate.exchange(
-                    BASE_URL + model + ":generateContent", HttpMethod.POST, new HttpEntity<>(body, headers), String.class
-            ).getBody();
-            return extractText(raw);
-        } catch (HttpClientErrorException.BadRequest e) {
-            String detail = e.getResponseBodyAsString();
-            // An invalid key is also a 400 on this API; that is not a request-shape problem.
-            if (detail != null && detail.contains("API_KEY_INVALID")) {
-                log.error("Gemini rejected the API key: {}", detail);
-                throw new GenericException(ExceptionCodeEnum.AI_SERVICE_NOT_CONFIGURED,
-                        "The configured Gemini API key was rejected - check GEMINI_API_KEY");
-            }
-            log.warn("Gemini rejected the request shape, trying a fallback: {}", detail);
-            throw new RequestShapeRejected(detail);
-        } catch (HttpStatusCodeException e) {
-            int status = e.getStatusCode().value();
-            log.error("Gemini call failed: HTTP {} {}", status, e.getResponseBodyAsString());
-            if (status == 429) {
+        for (int attempt = 1; ; attempt++) {
+            try {
+                String raw = restTemplate.exchange(url, HttpMethod.POST, new HttpEntity<>(body, headers), String.class).getBody();
+                return extractText(raw);
+            } catch (HttpStatusCodeException e) {
+                int status = e.getStatusCode().value();
+                String detail = e.getResponseBodyAsString();
+                log.error("Gemini ({}, model {}) call failed: HTTP {} {}", where, model, status, detail);
+
+                if (status == 400 && detail != null && (detail.contains("API_KEY_INVALID") || detail.contains("API key not valid"))) {
+                    throw new KeyRejected("HTTP 400, invalid key");
+                }
+                if (status == 401 || status == 403) {
+                    throw new KeyRejected("HTTP " + status + (vertex ? ", check the Vertex AI API is enabled for the project" : ""));
+                }
+                if (status == 400) {
+                    throw new RequestShapeRejected(detail);
+                }
+                if (status == 404) {
+                    throw new GenericException(ExceptionCodeEnum.AI_SERVICE_NOT_CONFIGURED,
+                            "Model '" + model + "' isn't available on " + where + " - set GEMINI_MODEL to a model your key can use");
+                }
+                if (status == 429) {
+                    throw new GenericException(ExceptionCodeEnum.AI_SERVICE_ERROR,
+                            "The AI service is busy right now (provider rate limit). Please try again in a minute");
+                }
+                if (status >= 500 && attempt == 1) {
+                    pause();
+                    continue;
+                }
+                throw new GenericException(ExceptionCodeEnum.AI_SERVICE_ERROR, status >= 500
+                        ? where + " is temporarily unavailable (HTTP " + status + "). Please try again shortly"
+                        : "The AI service failed (HTTP " + status + " from " + where + "), please try again");
+            } catch (ResourceAccessException e) {
+                boolean timedOut = e.getCause() instanceof SocketTimeoutException;
+                log.error("Gemini ({}, model {}) {}", where, model, timedOut ? "timed out" : "could not be reached", e);
+                throw new GenericException(ExceptionCodeEnum.AI_SERVICE_ERROR, timedOut
+                        ? "The AI took too long to answer. Please try again, or switch GEMINI_MODEL to a faster model"
+                        : "Couldn't reach " + where + ". Please try again");
+            } catch (GenericException | KeyRejected | RequestShapeRejected e) {
+                throw e;
+            } catch (Exception e) {
+                log.error("Gemini ({}, model {}) call failed", where, model, e);
                 throw new GenericException(ExceptionCodeEnum.AI_SERVICE_ERROR,
-                        "The AI service is busy right now (provider rate limit). Please try again in a minute");
+                        "The AI service failed (" + e.getClass().getSimpleName() + "), please try again");
             }
-            if (status == 401 || status == 403) {
-                throw new GenericException(ExceptionCodeEnum.AI_SERVICE_NOT_CONFIGURED,
-                        "The Gemini API key isn't authorised for model " + model + " - check GEMINI_API_KEY / GEMINI_MODEL");
-            }
-            if (status == 404) {
-                throw new GenericException(ExceptionCodeEnum.AI_SERVICE_NOT_CONFIGURED,
-                        "Gemini model '" + model + "' was not found - check GEMINI_MODEL");
-            }
-            throw new GenericException(ExceptionCodeEnum.AI_SERVICE_ERROR, "The AI service failed, please try again");
-        } catch (GenericException e) {
-            throw e;
-        } catch (Exception e) {
-            log.error("Gemini call failed", e);
-            throw new GenericException(ExceptionCodeEnum.AI_SERVICE_ERROR, "The AI service failed, please try again");
+        }
+    }
+
+    private static void pause() {
+        try {
+            Thread.sleep(1200);
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /** The provider refused the key itself (not the request); auto mode may try the other provider. */
+    private static class KeyRejected extends RuntimeException {
+        KeyRejected(String message) {
+            super(message);
         }
     }
 
