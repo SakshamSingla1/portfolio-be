@@ -37,7 +37,7 @@ public class AppConfig {
     public RestTemplate aiRestTemplate(RestTemplateBuilder builder) {
         return builder
                 .connectTimeout(Duration.ofSeconds(5))
-                .readTimeout(Duration.ofSeconds(45))
+                .readTimeout(Duration.ofSeconds(90))
                 .build();
     }
 
