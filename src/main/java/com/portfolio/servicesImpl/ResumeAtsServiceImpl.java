@@ -4,9 +4,12 @@ import com.portfolio.ats.AtsReport;
 import com.portfolio.ats.ResumeAtsAnalyzer;
 import com.portfolio.ats.ResumeDocument;
 import com.portfolio.ats.ResumeTextExtractor;
+import com.portfolio.dao.file.FileAssetDao;
 import com.portfolio.dao.resume.ResumeDao;
+import com.portfolio.entities.FileAsset;
 import com.portfolio.entities.Resume;
 import com.portfolio.enums.ExceptionCodeEnum;
+import com.portfolio.enums.ResourceTypeEnum;
 import com.portfolio.enums.StatusEnum;
 import com.portfolio.exceptions.GenericException;
 import com.portfolio.services.ResumeAtsService;
@@ -29,6 +32,7 @@ public class ResumeAtsServiceImpl implements ResumeAtsService {
     private static final long MAX_BYTES = 10L * 1024 * 1024;
 
     private final ResumeDao resumeDao;
+    private final FileAssetDao fileAssetDao;
     private final RestTemplate restTemplate;
 
     @Override
@@ -37,7 +41,13 @@ public class ResumeAtsServiceImpl implements ResumeAtsService {
                 // someone else's resume answers exactly like a missing one
                 .filter(r -> Objects.equals(r.getProfileId(), profileId) && r.getStatus() != StatusEnum.DELETED)
                 .orElseThrow(() -> new GenericException(ExceptionCodeEnum.RESUME_NOT_FOUND, "Resume not found"));
-        return analyze(download(resume.getFileUrl()), jobDescription);
+        // The file's URL lives on its primary FileAsset (Cloudinary secure_url), like the list and the
+        // public download use; Resume.fileUrl is a legacy column that uploads don't fill in.
+        String url = fileAssetDao.findByResourceIdAndResourceTypeAndIsPrimaryTrue(resume.getId(), ResourceTypeEnum.RESUME)
+                .map(FileAsset::getPath)
+                .filter(p -> p != null && !p.isBlank())
+                .orElse(resume.getFileUrl());
+        return analyze(download(url), jobDescription);
     }
 
     @Override
